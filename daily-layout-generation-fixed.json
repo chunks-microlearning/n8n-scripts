@@ -1,0 +1,358 @@
+{
+  "name": "Daily Layout Generation",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 24
+            }
+          ]
+        }
+      },
+      "id": "560f4290-4b3d-4226-83b1-83cb4e3dc805",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -352,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "getAll",
+        "projectId": "YOUR_FIREBASE_PROJECT_ID",
+        "collection": "stories",
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.googleFirebaseCloudFirestore",
+      "typeVersion": 1.1,
+      "position": [
+        -112,
+        -8
+      ],
+      "id": "5e33a24b-d7c0-405c-a5c1-3adb6c79d1b4",
+      "name": "Fetch Stories from Firestore",
+      "credentials": {
+        "googleApi": {
+          "id": "YOUR_GOOGLE_SERVICE_ACCOUNT_CREDENTIAL_ID",
+          "name": "Google Service Account account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "getAll",
+        "projectId": "YOUR_FIREBASE_PROJECT_ID",
+        "collection": "storyPacks",
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.googleFirebaseCloudFirestore",
+      "typeVersion": 1.1,
+      "position": [
+        -112,
+        112
+      ],
+      "id": "61f80fe0-7ac6-4a3e-a23b-46bf0571b166",
+      "name": "Fetch Story Packs from Firestore",
+      "credentials": {
+        "googleApi": {
+          "id": "YOUR_GOOGLE_SERVICE_ACCOUNT_CREDENTIAL_ID",
+          "name": "Google Service Account account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "getAll",
+        "projectId": "YOUR_FIREBASE_PROJECT_ID",
+        "collection": "characterCards",
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.googleFirebaseCloudFirestore",
+      "typeVersion": 1.1,
+      "position": [
+        -112,
+        232
+      ],
+      "id": "fetch-characters-001",
+      "name": "Fetch Character Cards from Firestore",
+      "credentials": {
+        "googleApi": {
+          "id": "YOUR_GOOGLE_SERVICE_ACCOUNT_CREDENTIAL_ID",
+          "name": "Google Service Account account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "append"
+      },
+      "id": "merge-fetches-001",
+      "name": "Wait for All Fetches",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        128,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get data from previous nodes (they ran in parallel)\nconst stories = $('Fetch Stories from Firestore').all();\nconst storyPacks = $('Fetch Story Packs from Firestore').all();\nconst characterCards = $('Fetch Character Cards from Firestore').all();\n\n// Extract ONLY what we need for Claude - Story: Id, Name, Description\nconst filteredStories = stories\n  .filter(item => {\n    const data = item.json;\n    return data.status === 'published' && data.content?.en_US?.thumbnail;\n  })\n  .map(item => {\n    const data = item.json;\n    return {\n      id: data._id || data.id,\n      name: data.content?.en_US?.title || 'Untitled',\n      description: (data.content?.en_US?.description || '').substring(0, 150)\n    };\n  });\n\n// Story Pack: Name, Description, Story Ids\nconst filteredStoryPacks = storyPacks\n  .filter(item => {\n    const data = item.json;\n    return data.content?.en_US?.thumbnail || data.thumbnail;\n  })\n  .map(item => {\n    const data = item.json;\n    return {\n      id: data._id || data.id,\n      name: data.content?.en_US?.title || data.title || 'Untitled',\n      description: (data.content?.en_US?.description || '').substring(0, 150),\n      storyIds: data.storyIds || []\n    };\n  });\n\n// Character: Name only\nconst filteredCharacters = characterCards\n  .filter(item => {\n    const data = item.json;\n    return data.status === 'published' && data.imageUrl;\n  })\n  .map(item => {\n    const data = item.json;\n    return {\n      id: data._id || data.id,\n      name: data.content?.en_US?.name || 'Unknown'\n    };\n  });\n\n// Build minimal content summary for Claude\nconst contentSummary = `\n## Stories (${filteredStories.length})\n${filteredStories.map(s => `- \"${s.name}\" (${s.id}): ${s.description}`).join('\\n')}\n\n## Story Packs (${filteredStoryPacks.length})\n${filteredStoryPacks.map(sp => `- \"${sp.name}\" (${sp.id}): ${sp.description} [${sp.storyIds.length} stories]`).join('\\n')}\n\n## Characters (${filteredCharacters.length})\n${filteredCharacters.map(c => `- \"${c.name}\" (${c.id})`).join('\\n')}\n\nCreate an engaging layout using a minimum of 5, max 100 components. Use the IDs provided.\n`;\n\nreturn [{\n  json: {\n    contentSummary,\n    storiesCount: filteredStories.length,\n    storyPacksCount: filteredStoryPacks.length,\n    charactersCount: filteredCharacters.length\n  }\n}];"
+      },
+      "id": "504b8cc1-15d7-45e8-9a10-e4c1a25b3e24",
+      "name": "Merge & Format Content",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        352,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{ $credentials.anthropicApiKey }}"
+            },
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            },
+            {
+              "name": "anthropic-beta",
+              "value": "max-tokens-3-5-sonnet-2024-07-15"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"claude-sonnet-4-20250514\",\n  \"max_tokens\": 2000,\n  \"system\": \"You curate layouts for a historical content app. Create a minimum of 8, max 100 components using the provided content.\\n\\n## Formats\\n- banner: Featured item (1 item, needs description)\\n- grid: 3-4 items\\n- list: 3-4 items\\n- carousel: 3-5 items\\n\\n## Content Types\\n- story: Individual stories\\n- storypack: Story collections\\n- characterCard: Historical figures\\n\\n## Guidelines\\n- Start with a banner (storypack works well)\\n- Alternate formats for variety\\n- Include a characterCard section if available\\n- Don't repeat items across components\\n- For banners: add short description (max 100 chars)\\n- For others: description should be empty string\\n\\n## Response Format (JSON only)\\n[{\\\"format\\\": \\\"banner|grid|list|carousel\\\", \\\"contentType\\\": \\\"story|storypack|characterCard\\\", \\\"title\\\": \\\"Section Title\\\", \\\"description\\\": \\\"Only for banners\\\", \\\"itemIds\\\": [\\\"id1\\\", \\\"id2\\\"]}]\\n\\nReturn ONLY valid JSON.\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": {{ JSON.stringify($json.contentSummary) }}\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "25a2e2af-6e0d-41b3-aa23-9841ee468ab1",
+      "name": "Call Claude API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        576,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst responseText = response.content[0].text;\n\n// Parse JSON from Claude's response\nlet layoutComponents;\ntry {\n  layoutComponents = JSON.parse(responseText);\n} catch (e) {\n  // Try to extract JSON if there's extra text\n  const jsonMatch = responseText.match(/\\[[\\s\\S]*\\]/);\n  if (jsonMatch) {\n    layoutComponents = JSON.parse(jsonMatch[0]);\n  } else {\n    throw new Error(`Failed to parse Claude response: ${responseText.substring(0, 200)}`);\n  }\n}\n\n// Generate unique component IDs and format for Firestore\nconst components = layoutComponents.map(comp => ({\n  id: `component_${Date.now()}_${comp.format}_${Math.random().toString(36).substring(2, 11)}`,\n  contentType: comp.contentType,\n  selectionType: 'manual',\n  format: comp.format,\n  title: comp.title,\n  description: comp.description || '',\n  manualItems: comp.itemIds\n}));\n\n// Build the layout update payload\nreturn [{\n  json: {\n    name: 'Daily Discovery',\n    description: 'AI-curated daily layout featuring the best of our content',\n    updatedAt: new Date().toISOString(),\n    components: components\n  }\n}];"
+      },
+      "id": "55db0484-db80-4d81-a7f9-ba646c3a5d7e",
+      "name": "Parse Claude Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        800,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "upsert",
+        "projectId": "YOUR_FIREBASE_PROJECT_ID",
+        "collection": "layout",
+        "documentId": "YOUR_LAYOUT_DOCUMENT_ID",
+        "columns": "name,description,updatedAt,components"
+      },
+      "type": "n8n-nodes-base.googleFirebaseCloudFirestore",
+      "typeVersion": 1.1,
+      "position": [
+        1024,
+        112
+      ],
+      "id": "607b5c4e-a722-4a17-938b-6bc9a3d19319",
+      "name": "Update Layout in Firestore",
+      "credentials": {
+        "googleApi": {
+          "id": "YOUR_GOOGLE_SERVICE_ACCOUNT_CREDENTIAL_ID",
+          "name": "Google Service Account account"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "a59aaec4-897a-4ada-9a25-ac81e450c778",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        -112,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "YOUR_SLACK_CHANNEL_ID",
+          "mode": "list",
+          "cachedResultName": "chunks-n8n"
+        },
+        "text": "=:warning: *Daily Layout Generation Failed*\n\n*Error:* {{ $json.error.message }}\n*Node:* {{ $json.error.node }}\n*Timestamp:* {{ $now.toISO() }}\n\nCheck n8n for details.",
+        "otherOptions": {}
+      },
+      "id": "13a8c794-c079-49db-8d3e-1c85f73506fc",
+      "name": "Send Slack Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        128,
+        400
+      ],
+      "webhookId": "YOUR_WEBHOOK_UUID",
+      "credentials": {
+        "slackApi": {
+          "id": "YOUR_SLACK_CREDENTIAL_ID",
+          "name": "Slack"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Fetch Stories from Firestore",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch Story Packs from Firestore",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch Character Cards from Firestore",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Stories from Firestore": {
+      "main": [
+        [
+          {
+            "node": "Wait for All Fetches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Story Packs from Firestore": {
+      "main": [
+        [
+          {
+            "node": "Wait for All Fetches",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Fetch Character Cards from Firestore": {
+      "main": [
+        [
+          {
+            "node": "Wait for All Fetches",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Wait for All Fetches": {
+      "main": [
+        [
+          {
+            "node": "Merge & Format Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge & Format Content": {
+      "main": [
+        [
+          {
+            "node": "Call Claude API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Claude API": {
+      "main": [
+        [
+          {
+            "node": "Parse Claude Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Claude Response": {
+      "main": [
+        [
+          {
+            "node": "Update Layout in Firestore",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Send Slack Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "parallel-fetches-v1",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "YOUR_N8N_INSTANCE_ID"
+  },
+  "id": "Ie0v4RXQMNroJsxL",
+  "tags": []
+}

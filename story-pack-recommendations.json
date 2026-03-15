@@ -1,0 +1,625 @@
+{
+  "name": "Story Pack Recommendations",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "manual-trigger-001",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -560,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "getAll",
+        "projectId": "YOUR_FIREBASE_PROJECT_ID",
+        "collection": "stories",
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.googleFirebaseCloudFirestore",
+      "typeVersion": 1.1,
+      "position": [
+        -352,
+        240
+      ],
+      "id": "fetch-stories-001",
+      "name": "Fetch Stories from Firestore",
+      "credentials": {
+        "googleApi": {
+          "id": "YOUR_GOOGLE_SERVICE_ACCOUNT_CREDENTIAL_ID",
+          "name": "Google Service Account account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "getAll",
+        "projectId": "YOUR_FIREBASE_PROJECT_ID",
+        "collection": "storyPacks",
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.googleFirebaseCloudFirestore",
+      "typeVersion": 1.1,
+      "position": [
+        -144,
+        240
+      ],
+      "id": "fetch-packs-001",
+      "name": "Fetch Story Packs from Firestore",
+      "credentials": {
+        "googleApi": {
+          "id": "YOUR_GOOGLE_SERVICE_ACCOUNT_CREDENTIAL_ID",
+          "name": "Google Service Account account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "getAll",
+        "projectId": "YOUR_FIREBASE_PROJECT_ID",
+        "collection": "categories",
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.googleFirebaseCloudFirestore",
+      "typeVersion": 1.1,
+      "position": [
+        -40,
+        240
+      ],
+      "id": "fetch-categories-001",
+      "name": "Fetch Categories from Firestore",
+      "credentials": {
+        "googleApi": {
+          "id": "YOUR_GOOGLE_SERVICE_ACCOUNT_CREDENTIAL_ID",
+          "name": "Google Service Account account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "getAll",
+        "projectId": "YOUR_FIREBASE_PROJECT_ID",
+        "collection": "characterCards",
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.googleFirebaseCloudFirestore",
+      "typeVersion": 1.1,
+      "position": [
+        64,
+        240
+      ],
+      "id": "fetch-characters-001",
+      "name": "Fetch Character Cards from Firestore",
+      "credentials": {
+        "googleApi": {
+          "id": "YOUR_GOOGLE_SERVICE_ACCOUNT_CREDENTIAL_ID",
+          "name": "Google Service Account account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get stories, existing story packs, categories, and character cards from previous nodes\nconst stories = $('Fetch Stories from Firestore').all();\nconst existingPacks = $('Fetch Story Packs from Firestore').all();\nconst categories = $('Fetch Categories from Firestore').all();\nconst characterCards = $('Fetch Character Cards from Firestore').all();\n\n// Helper to truncate strings\nconst truncate = (str, max) => str && str.length > max ? str.substring(0, max) + '...' : str;\n\n// LIMITS to keep token count low\nconst MAX_STORIES = 300;\nconst MAX_CHARACTERS = 100;\nconst MAX_PACKS = 50;\nconst MAX_CATEGORIES = 30;\nconst MAX_TITLE_LENGTH = 60;\n\n// Extract minimal story data - only published stories (just id and title)\nconst storiesData = stories\n  .filter(item => item.json.status === 'published')\n  .slice(0, MAX_STORIES)\n  .map(item => ({\n    id: item.json._id || item.json.id,\n    title: truncate(item.json.content?.en_US?.title || 'Untitled', MAX_TITLE_LENGTH)\n  }));\n\n// Extract minimal existing pack info (just id and title for duplicate checking)\nconst existingPacksData = existingPacks\n  .slice(0, MAX_PACKS)\n  .map(item => ({\n    id: item.json._id || item.json.id,\n    title: truncate(item.json.content?.en_US?.title || item.json.title || 'Untitled', MAX_TITLE_LENGTH)\n  }));\n\n// Extract minimal categories data (just id and name)\nconst categoriesData = categories\n  .slice(0, MAX_CATEGORIES)\n  .map(item => ({\n    id: item.json._id || item.json.id,\n    name: truncate(item.json.content?.en_US?.title || item.json.name || 'Unnamed', MAX_TITLE_LENGTH)\n  }));\n\n// Extract minimal character cards data - only published (just id and name)\nconst charactersData = characterCards\n  .filter(item => item.json.status === 'published')\n  .slice(0, MAX_CHARACTERS)\n  .map(item => ({\n    id: item.json._id || item.json.id,\n    name: truncate(item.json.content?.en_US?.name || 'Unknown', MAX_TITLE_LENGTH)\n  }));\n\n// Build compact prompt (ID:Title format, comma-separated)\nconst contentSummary = `Stories (${storiesData.length}):\\n${storiesData.map(s => `${s.id}:${s.title}`).join(', ')}\\n\\nCharacters (${charactersData.length}):\\n${charactersData.map(c => `${c.id}:${c.name}`).join(', ')}\\n\\nExisting Packs - DO NOT DUPLICATE (${existingPacksData.length}):\\n${existingPacksData.map(p => p.title).join(', ')}\\n\\nCategories (${categoriesData.length}):\\n${categoriesData.map(c => `${c.id}:${c.name}`).join(', ')}`;\n\nreturn [{\n  json: {\n    contentSummary,\n    storiesCount: storiesData.length,\n    existingPacksCount: existingPacksData.length,\n    categoriesCount: categoriesData.length,\n    charactersCount: charactersData.length\n  }\n}];"
+      },
+      "id": "format-data-001",
+      "name": "Format Data for Claude",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        64,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{ $credentials.anthropicApiKey }}"
+            },
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            },
+            {
+              "name": "anthropic-beta",
+              "value": "max-tokens-3-5-sonnet-2024-07-15"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"claude-sonnet-4-20250514\",\n  \"max_tokens\": 4000,\n  \"system\": \"Curate story packs. Format: ID:Title. Return JSON array only.\\n[{\\\"title\\\":\\\"Pack Title\\\",\\\"description\\\":\\\"<200 chars\\\",\\\"tags\\\":[],\\\"storyIds\\\":[],\\\"categoryIds\\\":[],\\\"characterIds\\\":[],\\\"reasoning\\\":\\\"\\\"}]\\nMin 3 stories per pack. Don't duplicate existing packs.\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": {{ JSON.stringify($json.contentSummary) }}\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "call-claude-001",
+      "name": "Call Claude API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        288,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst responseText = response.content[0].text;\n\n// Parse JSON from Claude's response\nlet recommendations;\ntry {\n  recommendations = JSON.parse(responseText);\n} catch (e) {\n  // Try to extract JSON if there's extra text\n  const jsonMatch = responseText.match(/\\[[\\s\\S]*\\]/);\n  if (jsonMatch) {\n    recommendations = JSON.parse(jsonMatch[0]);\n  } else {\n    throw new Error(`Failed to parse Claude response: ${responseText.substring(0, 500)}`);\n  }\n}\n\n// Validate recommendations\nif (!Array.isArray(recommendations)) {\n  throw new Error('Claude response is not an array');\n}\n\n// Filter out invalid recommendations\nconst validRecommendations = recommendations.filter(rec => {\n  if (!rec.title || !rec.storyIds || !Array.isArray(rec.storyIds)) {\n    console.log(`Skipping invalid recommendation: ${JSON.stringify(rec)}`);\n    return false;\n  }\n  if (rec.storyIds.length < 3) {\n    console.log(`Skipping pack \"${rec.title}\" - only ${rec.storyIds.length} stories (minimum 3)`);\n    return false;\n  }\n  return true;\n});\n\nconsole.log(`Parsed ${validRecommendations.length} valid recommendations from ${recommendations.length} total`);\n\n// Return each recommendation as a separate item for looping\nreturn validRecommendations.map((rec, index) => ({ \n  json: {\n    ...rec,\n    index: index + 1,\n    totalCount: validRecommendations.length\n  }\n}));"
+      },
+      "id": "parse-response-001",
+      "name": "Parse Claude Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        512,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare story pack documents for Firestore REST API\n// Process ALL recommendations, not just the first one\nconst recommendations = $input.all();\n\n// Generate UUID v4\nfunction generateUUID() {\n  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {\n    const r = Math.random() * 16 | 0;\n    const v = c === 'x' ? r : (r & 0x3 | 0x8);\n    return v.toString(16);\n  });\n}\n\n// Helper functions to convert JS values to Firestore REST API format\nfunction toFirestoreValue(value) {\n  if (value === null || value === undefined) {\n    return { nullValue: null };\n  }\n  if (typeof value === 'string') {\n    return { stringValue: value };\n  }\n  if (typeof value === 'number') {\n    if (Number.isInteger(value)) {\n      return { integerValue: String(value) };\n    }\n    return { doubleValue: value };\n  }\n  if (typeof value === 'boolean') {\n    return { booleanValue: value };\n  }\n  if (Array.isArray(value)) {\n    return {\n      arrayValue: {\n        values: value.map(item => toFirestoreValue(item))\n      }\n    };\n  }\n  if (typeof value === 'object') {\n    return {\n      mapValue: {\n        fields: toFirestoreFields(value)\n      }\n    };\n  }\n  return { stringValue: String(value) };\n}\n\nfunction toFirestoreFields(obj) {\n  const fields = {};\n  for (const [key, value] of Object.entries(obj)) {\n    fields[key] = toFirestoreValue(value);\n  }\n  return fields;\n}\n\n// Process each recommendation and return array of prepared documents\nreturn recommendations.map(item => {\n  const recommendation = item.json;\n  const packId = generateUUID();\n  const now = new Date().toISOString();\n\n  // Build the document data (plain JS object)\n  const documentData = {\n    id: packId,\n    status: 'draft',\n    title: recommendation.title,\n    description: recommendation.description || '',\n    tags: recommendation.tags || [],\n    thumbnail: '',\n    content: {\n      en_US: {\n        title: recommendation.title,\n        description: recommendation.description || '',\n        tags: recommendation.tags || [],\n        thumbnail: ''\n      }\n    },\n    availableLanguages: ['en_US'],\n    defaultLanguage: 'en_US',\n    categoryIds: recommendation.categoryIds || [],\n    characterIds: recommendation.characterIds || [],\n    createdAt: now,\n    updatedAt: now\n  };\n\n  // Convert to Firestore REST API format\n  const firestoreBody = {\n    fields: toFirestoreFields(documentData)\n  };\n\n  return {\n    json: {\n      documentId: packId,\n      firestoreBody: firestoreBody,\n      // Pass through for later steps\n      _storyIds: recommendation.storyIds,\n      _characterIds: recommendation.characterIds || [],\n      _reasoning: recommendation.reasoning,\n      _index: recommendation.index,\n      _totalCount: recommendation.totalCount,\n      _title: recommendation.title\n    }\n  };\n});"
+      },
+      "id": "prepare-pack-001",
+      "name": "Prepare Story Pack Document",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        736,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://firestore.googleapis.com/v1/projects/YOUR_FIREBASE_PROJECT_ID/databases/(default)/documents/storyPacks?documentId={{ $json.documentId }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.firestoreBody) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        240
+      ],
+      "id": "create-pack-001",
+      "name": "Create Story Pack in Firestore",
+      "credentials": {
+        "googleApi": {
+          "id": "YOUR_GOOGLE_SERVICE_ACCOUNT_CREDENTIAL_ID",
+          "name": "Google Service Account account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get ALL created packs and their corresponding prepared data\nconst allResponses = $input.all();\nconst allPreparedDocs = $('Prepare Story Pack Document').all();\n\nconsole.log(`Processing ${allResponses.length} created packs`);\n\n// Process each pack and collect all updates\nconst allUpdates = [];\n\nallResponses.forEach((response, index) => {\n  const restApiResponse = response.json;\n  const previousData = allPreparedDocs[index]?.json || {};\n\n  // REST API returns document path like: projects/YOUR_FIREBASE_PROJECT_ID/databases/(default)/documents/storyPacks/uuid\n  // Extract the document ID from the path, or use our generated documentId\n  let createdPackId = previousData.documentId;\n  if (restApiResponse.name) {\n    const pathParts = restApiResponse.name.split('/');\n    createdPackId = pathParts[pathParts.length - 1];\n  }\n\n  const storyIds = previousData._storyIds || [];\n  const characterIds = previousData._characterIds || [];\n  const packTitle = previousData._title;\n\n  console.log(`Pack ${index + 1}: \"${packTitle}\" - updating ${storyIds.length} stories and ${characterIds.length} characters with pack ID: ${createdPackId}`);\n\n  // Add story updates for this pack\n  storyIds.forEach(storyId => {\n    allUpdates.push({\n      json: {\n        updateType: 'story',\n        storyId,\n        packId: createdPackId,\n        packTitle: packTitle\n      }\n    });\n  });\n\n  // Add character updates for this pack\n  characterIds.forEach(characterId => {\n    allUpdates.push({\n      json: {\n        updateType: 'character',\n        characterId,\n        packId: createdPackId,\n        packTitle: packTitle\n      }\n    });\n  });\n});\n\n// Return single array with all updates (filtered by type in subsequent nodes)\nreturn allUpdates;"
+      },
+      "id": "prepare-story-updates-001",
+      "name": "Prepare Story Updates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1184,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "filter-story-cond",
+              "leftValue": "={{ $json.updateType }}",
+              "rightValue": "story",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "filter-story-updates-001",
+      "name": "Filter Story Updates",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1296,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "filter-char-cond",
+              "leftValue": "={{ $json.updateType }}",
+              "rightValue": "character",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "filter-character-updates-001",
+      "name": "Filter Character Updates",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1296,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://firestore.googleapis.com/v1/projects/YOUR_FIREBASE_PROJECT_ID/databases/(default)/documents:commit",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"writes\": [\n    {\n      \"transform\": {\n        \"document\": \"projects/YOUR_FIREBASE_PROJECT_ID/databases/(default)/documents/stories/{{ $json.storyId }}\",\n        \"fieldTransforms\": [\n          {\n            \"fieldPath\": \"storyPackIds\",\n            \"appendMissingElements\": {\n              \"values\": [{ \"stringValue\": \"{{ $json.packId }}\" }]\n            }\n          }\n        ]\n      }\n    }\n  ]\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1408,
+        240
+      ],
+      "id": "update-stories-001",
+      "name": "Update Story with Pack ID",
+      "credentials": {
+        "googleApi": {
+          "id": "YOUR_GOOGLE_SERVICE_ACCOUNT_CREDENTIAL_ID",
+          "name": "Google Service Account account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://firestore.googleapis.com/v1/projects/YOUR_FIREBASE_PROJECT_ID/databases/(default)/documents:commit",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"writes\": [\n    {\n      \"transform\": {\n        \"document\": \"projects/YOUR_FIREBASE_PROJECT_ID/databases/(default)/documents/characterCards/{{ $json.characterId }}\",\n        \"fieldTransforms\": [\n          {\n            \"fieldPath\": \"storyPackIds\",\n            \"appendMissingElements\": {\n              \"values\": [{ \"stringValue\": \"{{ $json.packId }}\" }]\n            }\n          }\n        ]\n      }\n    }\n  ]\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1408,
+        400
+      ],
+      "id": "update-characters-001",
+      "name": "Update Character Card with Pack ID",
+      "credentials": {
+        "googleApi": {
+          "id": "YOUR_GOOGLE_SERVICE_ACCOUNT_CREDENTIAL_ID",
+          "name": "Google Service Account account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Aggregate all the created packs info\nconst allItems = $input.all();\n\n// Get unique pack info from the workflow\nconst packSummaries = [];\nconst seenPacks = new Set();\n\nallItems.forEach(item => {\n  const packId = item.json.packId;\n  const packTitle = item.json.packTitle;\n  \n  if (!seenPacks.has(packId)) {\n    seenPacks.add(packId);\n    packSummaries.push({\n      id: packId,\n      title: packTitle\n    });\n  }\n});\n\nconst summary = `Created ${packSummaries.length} new story pack(s):\\n\\n${packSummaries.map((p, i) => `${i + 1}. \"${p.title}\" (ID: ${p.id})`).join('\\n')}`;\n\nreturn [{\n  json: {\n    packsCreated: packSummaries.length,\n    summary,\n    packs: packSummaries,\n    timestamp: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "aggregate-results-001",
+      "name": "Aggregate Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1632,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "YOUR_SLACK_CHANNEL_ID",
+          "mode": "list",
+          "cachedResultName": "chunks-n8n"
+        },
+        "text": "=:sparkles: *Story Pack Recommendations Complete*\n\n{{ $json.summary }}\n\n*Status:* All packs created as drafts - review and add thumbnails in the middleware app.\n*Timestamp:* {{ $json.timestamp }}",
+        "otherOptions": {}
+      },
+      "id": "slack-success-001",
+      "name": "Send Slack Summary",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1856,
+        240
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "YOUR_SLACK_CREDENTIAL_ID",
+          "name": "Slack"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "error-trigger-001",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        288,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "YOUR_SLACK_CHANNEL_ID",
+          "mode": "list",
+          "cachedResultName": "chunks-n8n"
+        },
+        "text": "=:warning: *Story Pack Recommendations Failed*\n\n*Error:* {{ $json.error.message }}\n*Node:* {{ $json.error.node }}\n*Timestamp:* {{ $now.toISO() }}\n\nCheck n8n for details.",
+        "otherOptions": {}
+      },
+      "id": "slack-error-001",
+      "name": "Send Slack Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        512,
+        480
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "YOUR_SLACK_CREDENTIAL_ID",
+          "name": "Slack"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Fetch Stories from Firestore",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Stories from Firestore": {
+      "main": [
+        [
+          {
+            "node": "Fetch Story Packs from Firestore",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Story Packs from Firestore": {
+      "main": [
+        [
+          {
+            "node": "Fetch Categories from Firestore",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Categories from Firestore": {
+      "main": [
+        [
+          {
+            "node": "Fetch Character Cards from Firestore",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Character Cards from Firestore": {
+      "main": [
+        [
+          {
+            "node": "Format Data for Claude",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Data for Claude": {
+      "main": [
+        [
+          {
+            "node": "Call Claude API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Claude API": {
+      "main": [
+        [
+          {
+            "node": "Parse Claude Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Claude Response": {
+      "main": [
+        [
+          {
+            "node": "Prepare Story Pack Document",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Story Pack Document": {
+      "main": [
+        [
+          {
+            "node": "Create Story Pack in Firestore",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Story Pack in Firestore": {
+      "main": [
+        [
+          {
+            "node": "Prepare Story Updates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Story Updates": {
+      "main": [
+        [
+          {
+            "node": "Filter Story Updates",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Filter Character Updates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Story Updates": {
+      "main": [
+        [
+          {
+            "node": "Update Story with Pack ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Character Updates": {
+      "main": [
+        [
+          {
+            "node": "Update Character Card with Pack ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Story with Pack ID": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Character Card with Pack ID": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Results": {
+      "main": [
+        [
+          {
+            "node": "Send Slack Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Send Slack Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "story-pack-rec-v1",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "YOUR_N8N_INSTANCE_ID"
+  },
+  "id": "StoryPackRecommendations",
+  "tags": []
+}

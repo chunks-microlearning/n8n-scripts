@@ -1,0 +1,1337 @@
+{
+  "name": "Chunks Story Generation Workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "generate-suggestions",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "df48c5b6-4b08-4b69-9bf0-92e1d3b27802",
+      "name": "Generate Suggestions Command",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        47792,
+        16080
+      ],
+      "webhookId": "generate-story-webhook"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ response_type: 'ephemeral', text: 'Generating story suggestions... I\\'ll post them shortly!' }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "d9dff15c-f0a6-47cc-ace7-00c424b57e56",
+      "name": "Respond to Slack",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        48016,
+        15920
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract titles and tags from existing stories (ALL of them for dedup)\nconst stories = $('Get Stories').all();\nconst categoriesData = $('Get Categories').all();\n\nconst existingStories = stories.map(story => {\n  const data = story.json;\n  const content = data.content?.en_US || {};\n  return {\n    title: content.title || 'Untitled',\n    tags: content.tags || []\n  };\n}).filter(s => s.title !== 'Untitled');\n\n// Send ALL titles for duplicate avoidance (concise format)\nconst storySummary = existingStories\n  .map((s, i) => `${i + 1}. \"${s.title}\" (${s.tags.join(', ') || 'none'})`)\n  .join('\\n');\n\n// Include today's date so the prompt is never identical across invocations\nconst todayDate = new Date().toISOString().split('T')[0];\n\n// Extract and format categories from Firestore\nconst categories = categoriesData.map(cat => {\n  const data = cat.json;\n  const content = data.content?.en_US || {};\n  return {\n    id: data.id,\n    name: content.title || data.title,\n    description: content.description || data.description || ''\n  };\n}).filter(c => c.name);\n\n// Build category list for AI prompt\nconst categoryList = categories\n  .map(c => `- ${c.name}: ${c.description}`)\n  .join('\\n');\n\n// Create lookup map (name -> ID) for resolving category names to IDs\nconst categoryLookup = {};\ncategories.forEach(c => {\n  categoryLookup[c.name.toLowerCase().trim()] = c.id;\n});\n\nreturn [{\n  json: {\n    existingStoriesCount: existingStories.length,\n    storySummary: storySummary || 'No existing stories found.',\n    todayDate: todayDate,\n    categoryList: categoryList || 'Science & Nature, History, Technology, Art & Culture',\n    categoryLookup: categoryLookup,\n    categories: categories,\n    slackUserId: $('Generate Suggestions Command').item.json.body.user_id,\n    slackChannelId: $('Generate Suggestions Command').item.json.body.channel_id,\n    responseUrl: $('Generate Suggestions Command').item.json.body.response_url\n  }\n}];"
+      },
+      "id": "ae6bdaf8-c7d2-4798-a6cf-ef55a3db55b5",
+      "name": "Format Existing Stories",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        48608,
+        16176
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract chapters array and prepare for loop\n// MEMORY OPTIMIZATION: Don't pass full storyData through loop - only essential fields\nconst storyData = $json.storyData;\nconst storySlug = storyData.content.en_US.title.toLowerCase()\n  .replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');\nconst chapters = storyData.content.en_US.chapters;\n\n// Store storyData reference info for later aggregation (not the full object)\nconst storyRef = {\n  id: storyData.id,\n  title: storyData.content.en_US.title,\n  description: storyData.content.en_US.description,\n  tags: storyData.content.en_US.tags,\n  chapterCount: chapters.length\n};\n\nreturn chapters.map((chapter, idx) => ({\n  json: {\n    chapterIndex: idx,\n    chapterId: chapter.id,\n    chapterTitle: chapter.title,\n    chapterText: chapter.text_tts || chapter.text,\n    imagePrompt: chapter.content?.image_prompt || '',\n    storyId: storyData.id,\n    storySlug: storySlug,\n    storyRef: storyRef,\n    // Pass through category info\n    categoryIds: $json.categoryIds || [],\n    categoryName: $json.categoryName || 'Uncategorized',\n    // Pass through Slack info\n    slackChannelId: $json.slackChannelId,\n    slackUserId: $json.slackUserId,\n    responseUrl: $json.responseUrl\n  }\n}));"
+      },
+      "id": "bba0ff64-f921-43be-bcec-8fc84f39bd6e",
+      "name": "Split Chapters",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        49120,
+        16368
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "15311e8c-a67f-4b6a-b80f-5d84ac8a3e06",
+      "name": "Loop Over Chapters",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        49344,
+        16368
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get original chapter data from the Loop node\n// MEMORY OPTIMIZATION: Only pass essential fields for aggregation\nconst chapterData = $('Loop Over Chapters').first().json;\nconst baseUrl = `https://YOUR_CDN_DOMAIN/stories/${chapterData.storySlug}/chapters/${chapterData.chapterIndex + 1}-${chapterData.chapterId}`;\n\nconsole.log('=== STORE CDN URLs ===');\nconsole.log('Chapter Index:', chapterData.chapterIndex);\n\n// Only return essential fields needed for aggregation (no binary data, no large objects)\nreturn [{\n  json: {\n    chapterIndex: chapterData.chapterIndex,\n    chapterId: chapterData.chapterId,\n    chapterTitle: chapterData.chapterTitle,\n    storyId: chapterData.storyId,\n    storySlug: chapterData.storySlug,\n    categoryIds: chapterData.categoryIds,\n    categoryName: chapterData.categoryName,\n    slackChannelId: chapterData.slackChannelId,\n    slackUserId: chapterData.slackUserId,\n    responseUrl: chapterData.responseUrl,\n    audioUrl: `${baseUrl}.mp3`,\n    srtUrl: `${baseUrl}.srt`,\n    lrcUrl: `${baseUrl}.lrc`,\n    thumbnailUrl: ''\n  }\n}];"
+      },
+      "id": "7213765e-94c7-4192-800d-39dbb654bdd5",
+      "name": "Store CDN URLs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        52496,
+        16512
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// MEMORY OPTIMIZATION: Get storyData from Add UUIDs node, not from loop items\n// Convert JavaScript value to Firestore REST API format\nfunction toFirestoreValue(value) {\n  if (value === null || value === undefined) {\n    return { nullValue: null };\n  }\n  if (typeof value === 'string') {\n    return { stringValue: value };\n  }\n  if (typeof value === 'number') {\n    if (Number.isInteger(value)) {\n      return { integerValue: String(value) };\n    }\n    return { doubleValue: value };\n  }\n  if (typeof value === 'boolean') {\n    return { booleanValue: value };\n  }\n  if (Array.isArray(value)) {\n    return {\n      arrayValue: {\n        values: value.map(v => toFirestoreValue(v))\n      }\n    };\n  }\n  if (typeof value === 'object') {\n    const fields = {};\n    for (const [k, v] of Object.entries(value)) {\n      fields[k] = toFirestoreValue(v);\n    }\n    return { mapValue: { fields } };\n  }\n  return { stringValue: String(value) };\n}\n\n// Convert entire object to Firestore document format\nfunction toFirestoreDocument(obj) {\n  const fields = {};\n  for (const [key, value] of Object.entries(obj)) {\n    fields[key] = toFirestoreValue(value);\n  }\n  return { fields };\n}\n\n// Collect all items from the loop\nconst items = $input.all();\n\n// Get storyData from Add UUIDs & Format node (before the loop), not from loop items\nconst storyData = $('Add UUIDs & Format').first().json.storyData;\n\n// Build map of chapter URLs (audio, srt, lrc, thumbnail)\nconst chapterUrls = {};\nconst audioGenerated = [];\nlet firstChapterThumbnail = '';\nitems.forEach(item => {\n  if (item.json.audioUrl) {\n    chapterUrls[item.json.chapterId] = {\n      audio: item.json.audioUrl,\n      srt: item.json.srtUrl,\n      lrc: item.json.lrcUrl,\n      thumbnail: item.json.thumbnailUrl || ''\n    };\n    // Track first chapter thumbnail for story-level thumbnail\n    if (item.json.chapterIndex === 0 && item.json.thumbnailUrl) {\n      firstChapterThumbnail = item.json.thumbnailUrl;\n    }\n    audioGenerated.push({\n      chapter: item.json.chapterIndex + 1,\n      title: item.json.chapterTitle,\n      audioUrl: item.json.audioUrl,\n      srtUrl: item.json.srtUrl,\n      lrcUrl: item.json.lrcUrl,\n      thumbnailUrl: item.json.thumbnailUrl || ''\n    });\n  }\n});\n\n// Update story chapters with CDN URLs\nstoryData.content.en_US.chapters.forEach(chapter => {\n  if (chapterUrls[chapter.id]) {\n    chapter.content.speech = chapterUrls[chapter.id].audio;\n    chapter.content.srt = chapterUrls[chapter.id].srt;\n    chapter.content.lrc = chapterUrls[chapter.id].lrc;\n    chapter.content.thumbnail = chapterUrls[chapter.id].thumbnail;\n  }\n});\n\n// Set story-level thumbnail to first chapter's thumbnail\nif (firstChapterThumbnail) {\n  storyData.content.en_US.thumbnail = firstChapterThumbnail;\n}\n\n// Convert to Firestore REST API format\nconst firestoreBody = toFirestoreDocument(storyData);\n\nreturn [{\n  json: {\n    documentId: storyData.id,\n    firestoreBody: firestoreBody,\n    storyData: storyData,\n    storyId: storyData.id,\n    title: storyData.content?.en_US?.title || 'Untitled',\n    chapterCount: storyData.content?.en_US?.chapters?.length || 0,\n    totalDuration: storyData.duration || 0,\n    tags: storyData.content?.en_US?.tags || [],\n    categoryIds: storyData.categoryIds || [],\n    categoryName: items[0].json.categoryName || 'Uncategorized',\n    audioGenerated: audioGenerated,\n    audioCount: audioGenerated.length,\n    slackChannelId: items[0].json.slackChannelId,\n    slackUserId: items[0].json.slackUserId,\n    responseUrl: items[0].json.responseUrl\n  }\n}];"
+      },
+      "id": "b3a2db06-3a58-4fb1-a849-a7027119ec08",
+      "name": "Aggregate Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        49584,
+        16368
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-4.1"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "=You are an expert story curator for an audio storytelling app called \"Chunks\".\n\nIMPORTANT — The following stories ALREADY EXIST in our library. You MUST NOT suggest any story that is similar in topic, theme, or title to these:\n{{ $json.storySummary }}\n\nAvailable categories (use ONLY these exact category names):\n{{ $json.categoryList }}\n\nToday's date: {{ $json.todayDate }}\n\nGenerate 10 unique factual, non-fiction story suggestions that:\n- Are COMPLETELY DIFFERENT from every existing story listed above (different topics, themes, time periods, and subjects)\n- MUST cover a diverse range of subjects across these areas, using them as guidelines and examples of the kinds of topics to explore:\n  * Ancient civilizations and forgotten discoveries\n  * Revolutionary artists, musicians, and their untold stories\n  * Philosophical paradoxes and thought experiments throughout history\n  * Scientific breakthroughs that changed everyday life\n  * Literary mysteries and the secret lives of authors\n  * The unexpected origins of modern traditions and inventions\n  * Unsung heroes and overlooked moments in world history\n  * The intersection of music, culture, and social change\n  * Nature's strangest phenomena and the scientists who studied them\n  * Rebellious thinkers who challenged the status quo\n- Would work well as audio content (5-10 chapters, 60-90 seconds each when spoken)\n- Fall into one of the available categories listed above\n- Have captivating hooks that make people want to listen\n- Explore surprising, lesser-known, or unexpected angles rather than the most obvious topics\n\nFor each suggestion, provide:\n1. Title (catchy and memorable)\n2. One-sentence pitch (max 100 characters)\n3. Target age range (e.g., \"5-8\" or \"8-12\")\n4. Estimated chapters (5-10)\n5. Primary category (MUST be one of the exact category names from the list above)\n6. A chapterGuide — a brief list of chapter topics (one short phrase per chapter) to outline the story's arc\n\nReturn ONLY a valid JSON array, no additional text:\n[\n  {\n    \"id\": 1,\n    \"title\": \"The Story Title\",\n    \"description\": \"A description of the story\",\n    \"chapters\": 6,\n    \"category\": \"Technology\",\n    \"chapterGuide\": [\"Chapter 1 topic\", \"Chapter 2 topic\", \"...one per chapter\"]\n  }\n]"
+            }
+          ]
+        },
+        "options": {
+          "maxTokens": 4000,
+          "temperature": 0.95
+        }
+      },
+      "id": "b3933e67-da46-488f-b1f3-e3d580dbb654",
+      "name": "Generate Suggestions",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        48768,
+        16176
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "YOUR_OPENAI_CREDENTIAL_ID",
+          "name": "OpenAI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse suggestions and format for Slack\nconst response = $input.first().json.message?.content || $input.first().json.text || '';\nconst categoryLookup = $('Format Existing Stories').item.json.categoryLookup || {};\n\n// Extract JSON from response\nlet suggestions;\ntry {\n  const jsonMatch = response.match(/\\[\\s*\\{[\\s\\S]*\\}\\s*\\]/);\n  if (jsonMatch) {\n    suggestions = JSON.parse(jsonMatch[0]);\n  } else {\n    throw new Error('No JSON array found');\n  }\n} catch (e) {\n  // Fallback parsing\n  suggestions = JSON.parse(response);\n}\n\n// Helper function to resolve category name to ID with fuzzy matching\nfunction resolveCategoryId(categoryName, lookup) {\n  if (!categoryName) return null;\n  const normalized = categoryName.toLowerCase().trim();\n  \n  // Try exact match first\n  if (lookup[normalized]) return lookup[normalized];\n  \n  // Try fuzzy match (find closest key)\n  const keys = Object.keys(lookup);\n  for (const key of keys) {\n    if (key.includes(normalized) || normalized.includes(key)) {\n      return lookup[key];\n    }\n  }\n  return null;\n}\n\n// Build Slack blocks\nconst blocks = [\n  {\n    \"type\": \"header\",\n    \"text\": {\n      \"type\": \"plain_text\",\n      \"text\": \"New Story Suggestions\",\n      \"emoji\": true\n    }\n  },\n  {\n    \"type\": \"section\",\n    \"text\": {\n      \"type\": \"mrkdwn\",\n      \"text\": `Based on your library of ${$('Format Existing Stories').item.json.existingStoriesCount} stories, here are 10 unique ideas:`\n    }\n  },\n  {\n    \"type\": \"divider\"\n  }\n];\n\n// Add each suggestion as a section\nconst emojis = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟'];\nsuggestions.forEach((s, idx) => {\n  const emoji = emojis[idx] || `${idx + 1}.`;\n  blocks.push({\n    \"type\": \"section\",\n    \"text\": {\n      \"type\": \"mrkdwn\",\n      \"text\": `${emoji} *${s.title}*\\n${s.description}\\n_${s.chapters} chapters | ${s.category}_`\n    }\n  });\n});\n\n// Add divider before buttons\nblocks.push({ \"type\": \"divider\" });\n\n// Add actions blocks with buttons (Slack allows max 5 buttons per block)\n// Resolve category IDs and embed in button value\nconst buttons = suggestions.map((s, idx) => {\n  const categoryId = resolveCategoryId(s.category, categoryLookup);\n  const buttonValue = {\n    ...s,\n    categoryIds: categoryId ? [categoryId] : []\n  };\n  return {\n    \"type\": \"button\",\n    \"text\": {\n      \"type\": \"plain_text\",\n      \"text\": `${idx + 1}. ${s.title.substring(0, 18)}${s.title.length > 18 ? '...' : ''}`,\n      \"emoji\": true\n    },\n    \"value\": JSON.stringify(buttonValue),\n    \"action_id\": `select_story_${s.id}`\n  };\n});\n\n// First row of buttons (1-5)\nblocks.push({\n  \"type\": \"actions\",\n  \"elements\": buttons.slice(0, 5)\n});\n\n// Second row of buttons (6-10)\nif (buttons.length > 5) {\n  blocks.push({\n    \"type\": \"actions\",\n    \"elements\": buttons.slice(5, 10)\n  });\n}\n\n// Add custom input option\nblocks.push(\n  {\n    \"type\": \"divider\"\n  },\n  {\n    \"type\": \"section\",\n    \"text\": {\n      \"type\": \"mrkdwn\",\n      \"text\": \"_Or reply to this message with your own story idea!_\"\n    }\n  }\n);\n\nreturn [{\n  json: {\n    suggestions: suggestions,\n    slackBlocks: JSON.stringify(blocks),\n    slackChannelId: $('Format Existing Stories').item.json.slackChannelId,\n    slackUserId: $('Format Existing Stories').item.json.slackUserId,\n    responseUrl: $('Format Existing Stories').item.json.responseUrl\n  }\n}];"
+      },
+      "id": "6f7eb7e6-7eec-4194-b0f7-6a207b355d33",
+      "name": "Format Slack Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        49120,
+        16176
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "YOUR_SLACK_CHANNEL_ID",
+          "mode": "list",
+          "cachedResultName": "chunks-n8n"
+        },
+        "messageType": "block",
+        "blocksUi": "={\"blocks\":{{ $json.slackBlocks }}}",
+        "text": "Here are your story suggestions:",
+        "otherOptions": {}
+      },
+      "id": "0eec2165-f647-487f-a3f3-3d046659f680",
+      "name": "Post Suggestions to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        49344,
+        16176
+      ],
+      "webhookId": "YOUR_WEBHOOK_UUID",
+      "credentials": {
+        "slackApi": {
+          "id": "YOUR_SLACK_CREDENTIAL_ID",
+          "name": "Slack"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "story-selection",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "5c09d1e0-5c10-4ed6-9f63-b409c5c67e2a",
+      "name": "Slack Button Click",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        47792,
+        16496
+      ],
+      "webhookId": "story-selection-webhook"
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "=Generating your story... This may take a minute.",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "2c04140d-ca87-4f0a-aec1-77e88367ffe6",
+      "name": "Acknowledge Selection",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        48016,
+        16576
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse Slack interaction payload - with fallback for testing\nconst body = $input.first().json.body || {};\nconst payloadStr = body.payload || '{}';\nconst payload = JSON.parse(payloadStr);\n\n// If no payload actions, use test data (for n8n UI testing)\nif (!payload.actions) {\n  return [{\n    json: {\n      selectedStory: {\n        id: 1,\n        title: \"Test Story Title\",\n        description: \"A test story for debugging the workflow\",\n        chapters: 5,\n        category: \"Technology\",\n        categoryIds: []\n      },\n      slackUserId: \"test-user\",\n      slackChannelId: \"test-channel\",\n      responseUrl: null,\n      timestamp: Date.now()\n    }\n  }];\n}\n\n// Normal flow for real Slack data\nconst action = payload.actions?.[0] || {};\nlet selectedStory;\n\ntry {\n  selectedStory = JSON.parse(action.value || '{}');\n} catch (e) {\n  selectedStory = { title: action.value, pitch: '', chapters: 7 };\n}\n\nreturn [{\n  json: {\n    selectedStory: selectedStory,\n    slackUserId: payload.user?.id,\n    slackChannelId: payload.channel?.id,\n    responseUrl: payload.response_url,\n    timestamp: Date.now()\n  }\n}];"
+      },
+      "id": "4a628d62-0559-49bd-9a91-154c73a56a0a",
+      "name": "Parse Selection",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        48240,
+        16368
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-4.1"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "=Generate a story in JSON format suitable for podcast-style audio content.\n\nStory to generate:\nTitle: {{ $json.selectedStory.title }}\nDescription: {{ $json.selectedStory.description }}\nNumber of chapters: {{ $json.selectedStory.chapters }}\nChapter guide (use as a loose outline):\n{{ $json.selectedStory.chapterGuide }}\n\nREQUIREMENTS:\n- Each chapter MUST be minimum 60 seconds when spoken (160-200 words minimum). If there's a lot of information to convey, chapters can be longer but keep below 400 words.\n- Story description limited to ~140 characters\n- Generate image prompts (~140 characters) for each chapter\n- Generate 3-5 relevant tags based on story content\n- You MUST generate exactly {{ $json.selectedStory.chapters }} chapters following the chapter guide provided above. The guide gives the loose topic for each chapter — expand each into a full, engaging chapter.\n- Content should be captivating. Make the listener want to listen to the next chapter.\n- Don't use em-dashes or other punctuation marks that are not appropriate for audio content.\n\nTEXT FORMAT:\n- Generate TWO versions of each chapter's text:\n  1. 'text': Display version with numerals (1981) and abbreviations (Dr., Mr., Mt.)\n  2. 'text_tts': TTS-optimized version where numbers are written as words (nineteen eighty-one), abbreviations expanded (Doctor), and initials have no periods (JK Rowling)\n\nOutput ONLY valid JSON, no additional text:\n{\n  \"status\": \"draft\",\n  \"storyPackIds\": [],\n  \"categoryIds\": [],\n  \"content\": {\n    \"en_US\": {\n      \"title\": \"Story Title\",\n      \"description\": \"Brief description (~140 chars)\",\n      \"chapters\": [\n        {\n          \"id\": \"\",\n          \"title\": \"Chapter Title\",\n          \"text\": \"Display text (160-400 words)\",\n          \"text_tts\": \"TTS-optimized text\",\n          \"content\": {\n            \"image_prompt\": \"~140 char image prompt\",\n            \"bg\": \"\",\n            \"lrc\": \"\",\n            \"sfx\": \"\",\n            \"speech\": \"\",\n            \"srt\": \"\",\n            \"thumbnail\": \"\",\n            \"video\": \"\"\n          },\n          \"duration\": 0,\n          \"sound_effects\": []\n        }\n      ],\n      \"duration\": 0,\n      \"tags\": [\"tag1\", \"tag2\", \"tag3\"],\n      \"thumbnail\": \"\",\n      \"video\": \"\"\n    }\n  },\n  \"premium\": true,\n  \"availableLanguages\": [\"en_US\"],\n  \"defaultLanguage\": \"en_US\"\n}"
+            }
+          ]
+        },
+        "options": {
+          "maxTokens": 8000,
+          "temperature": 0.7
+        }
+      },
+      "id": "6e14a728-e2d0-4971-be1f-bd1bbcbf5970",
+      "name": "Generate Full Story",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        48496,
+        16368
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "YOUR_OPENAI_CREDENTIAL_ID",
+          "name": "OpenAI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generate UUID v4\nfunction generateUUID() {\n  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {\n    const r = Math.random() * 16 | 0;\n    const v = c === 'x' ? r : (r & 0x3 | 0x8);\n    return v.toString(16);\n  });\n}\n\n// Convert JavaScript value to Firestore REST API format\nfunction toFirestoreValue(value) {\n  if (value === null || value === undefined) {\n    return { nullValue: null };\n  }\n  if (typeof value === 'string') {\n    return { stringValue: value };\n  }\n  if (typeof value === 'number') {\n    if (Number.isInteger(value)) {\n      return { integerValue: String(value) };\n    }\n    return { doubleValue: value };\n  }\n  if (typeof value === 'boolean') {\n    return { booleanValue: value };\n  }\n  if (Array.isArray(value)) {\n    return {\n      arrayValue: {\n        values: value.map(v => toFirestoreValue(v))\n      }\n    };\n  }\n  if (typeof value === 'object') {\n    const fields = {};\n    for (const [k, v] of Object.entries(value)) {\n      fields[k] = toFirestoreValue(v);\n    }\n    return { mapValue: { fields } };\n  }\n  return { stringValue: String(value) };\n}\n\n// Convert entire object to Firestore document format\nfunction toFirestoreDocument(obj) {\n  const fields = {};\n  for (const [key, value] of Object.entries(obj)) {\n    fields[key] = toFirestoreValue(value);\n  }\n  return { fields };\n}\n\n// Parse AI response\nconst response = $input.first().json.message?.content || $input.first().json.text || '';\n\nlet storyData;\ntry {\n  const jsonMatch = response.match(/\\{[\\s\\S]*\\}/);\n  if (jsonMatch) {\n    storyData = JSON.parse(jsonMatch[0]);\n  } else {\n    throw new Error('No JSON object found');\n  }\n} catch (e) {\n  throw new Error(`Failed to parse story JSON: ${e.message}`);\n}\n\n// Generate story ID\nconst storyId = generateUUID();\nconst currentTime = Date.now();\n\n// Add IDs and metadata\nstoryData.id = storyId;\nstoryData.objectID = storyId;\nstoryData.path = `stories/${storyId}`;\nstoryData.createdAt = currentTime;\nstoryData.updatedAt = currentTime;\nstoryData.lastmodified = currentTime;\n\n// Add IDs to each chapter\nif (storyData.content?.en_US?.chapters) {\n  let totalDuration = 0;\n  storyData.content.en_US.chapters = storyData.content.en_US.chapters.map((chapter, idx) => {\n    chapter.id = generateUUID();\n    const wordCount = (chapter.text || '').split(/\\s+/).length;\n    const estimatedDuration = Math.ceil((wordCount / 150) * 60);\n    chapter.duration = estimatedDuration;\n    totalDuration += estimatedDuration;\n    if (!chapter.content) {\n      chapter.content = { image_prompt: '', bg: '', lrc: '', sfx: '', speech: '', srt: '', thumbnail: '', video: '' };\n    }\n    if (!chapter.sound_effects) {\n      chapter.sound_effects = [];\n    }\n    return chapter;\n  });\n  storyData.content.en_US.duration = totalDuration;\n  storyData.duration = totalDuration;\n}\n\n// Ensure required fields\nif (!storyData.status) storyData.status = 'draft';\nif (!storyData.premium) storyData.premium = true;\nif (!storyData.storyPackIds) storyData.storyPackIds = [];\n\n// Select random background music from available tracks\nconst MUSIC_TRACKS = [\n  'track1.mp3',\n  'track2.mp3',\n  'track3.mp3',\n  'track4.mp3',\n  'track5.mp3',\n  'track6.mp3'\n];\nconst randomTrack = MUSIC_TRACKS[Math.floor(Math.random() * MUSIC_TRACKS.length)];\nstoryData.content.en_US.bg = `https://YOUR_CDN_DOMAIN/music/${randomTrack}`;\n\n// Get selection data - try multiple sources based on entry point\nlet selectionData = {};\ntry {\n  selectionData = $('Parse Selection').item?.json || {};\n} catch (e) {\n  try {\n    selectionData = $('Parse Story Command').item?.json || {};\n  } catch (e2) {\n    try {\n      selectionData = $('Has Story?').item?.json || {};\n    } catch (e3) {\n      selectionData = {};\n    }\n  }\n}\nconst selectedStory = selectionData.selectedStory || {};\nstoryData.categoryIds = selectedStory.categoryIds || [];\nif (!storyData.availableLanguages) storyData.availableLanguages = ['en_US'];\nif (!storyData.defaultLanguage) storyData.defaultLanguage = 'en_US';\n\n// Convert to Firestore REST API format\nconst firestoreBody = toFirestoreDocument(storyData);\n\nreturn [{\n  json: {\n    documentId: storyId,\n    firestoreBody: firestoreBody,\n    storyData: storyData,\n    storyId: storyId,\n    title: storyData.content?.en_US?.title || 'Untitled',\n    chapterCount: storyData.content?.en_US?.chapters?.length || 0,\n    totalDuration: storyData.duration || 0,\n    tags: storyData.content?.en_US?.tags || [],\n    categoryIds: storyData.categoryIds || [],\n    categoryName: selectedStory.category || 'Uncategorized',\n    slackChannelId: selectionData.slackChannelId || '',\n    slackUserId: selectionData.slackUserId || '',\n    responseUrl: selectionData.responseUrl || null\n  }\n}];"
+      },
+      "id": "12feed9c-6de6-4ed1-ac38-ee6bf62cdfb2",
+      "name": "Add UUIDs & Format",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        48896,
+        16368
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "YOUR_SLACK_CHANNEL_ID",
+          "mode": "list",
+          "cachedResultName": "chunks-n8n"
+        },
+        "messageType": "block",
+        "blocksUi": "={\"blocks\":[{\"type\":\"header\",\"text\":{\"type\":\"plain_text\",\"text\":\"Story Generated Successfully!\",\"emoji\":true}},{\"type\":\"section\",\"text\":{\"type\":\"mrkdwn\",\"text\":\"*{{ $('Aggregate Results').first().json.title }}*\\n_{{ $('Aggregate Results').first().json.storyData.content.en_US.description }}_\"}},{\"type\":\"section\",\"text\":{\"type\":\"mrkdwn\",\"text\":\"{{ $('Aggregate Results').first().json.chapterCount }} chapters | ~{{ Math.round($('Aggregate Results').first().json.totalDuration / 60) }} min total\"}},{\"type\":\"divider\"},{\"type\":\"section\",\"text\":{\"type\":\"mrkdwn\",\"text\":\"*Audio & Subtitles*\\n{{ $('Aggregate Results').first().json.audioCount }} chapters processed with audio, SRT, and LRC files\"}},{\"type\":\"section\",\"text\":{\"type\":\"mrkdwn\",\"text\":\"*Category:* {{ $('Aggregate Results').first().json.categoryName || 'Uncategorized' }}{{ $('Aggregate Results').first().json.categoryIds?.length ? ' ✓' : ' (no ID assigned)' }}\"}},{\"type\":\"section\",\"text\":{\"type\":\"mrkdwn\",\"text\":\"*Tags:* {{ $('Aggregate Results').first().json.tags.join(', ') }}\"}},{\"type\":\"context\",\"elements\":[{\"type\":\"mrkdwn\",\"text\":\"Story ID: `{{ $('Aggregate Results').first().json.storyId }}`\"}]}]}",
+        "text": "Story generated: {{ $('Aggregate Results').first().json.title }}",
+        "otherOptions": {}
+      },
+      "id": "4542787e-88cb-4a16-8917-abd793e0ed55",
+      "name": "Notify Completion",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        50016,
+        16368
+      ],
+      "webhookId": "YOUR_WEBHOOK_UUID",
+      "credentials": {
+        "slackApi": {
+          "id": "YOUR_SLACK_CREDENTIAL_ID",
+          "name": "Slack"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "d4b91c2e-d64d-4711-8211-d411df7aa988",
+      "name": "Continue Flow",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        48016,
+        16176
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "getAll",
+        "projectId": "YOUR_FIREBASE_PROJECT_ID",
+        "collection": "categories",
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.googleFirebaseCloudFirestore",
+      "typeVersion": 1.1,
+      "position": [
+        48240,
+        16016
+      ],
+      "id": "d11aea16-0d53-4182-b01c-b59183324cfa",
+      "name": "Get Categories",
+      "credentials": {
+        "googleApi": {
+          "id": "YOUR_GOOGLE_SERVICE_ACCOUNT_CREDENTIAL_ID",
+          "name": "Google Service Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://firestore.googleapis.com/v1/projects/YOUR_FIREBASE_PROJECT_ID/databases/(default)/documents/stories?documentId={{ $json.documentId }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.firestoreBody) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        49792,
+        16368
+      ],
+      "id": "ecb5c547-e53e-4bbe-b541-c6ea8e054807",
+      "name": "Save to Firestore",
+      "credentials": {
+        "googleApi": {
+          "id": "YOUR_GOOGLE_SERVICE_ACCOUNT_CREDENTIAL_ID",
+          "name": "Google Service Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.minimax.io/v1/t2a_v2",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"speech-2.6-turbo\",\n  \"text\": {{ JSON.stringify($json.chapterText) }},\n  \"voice_setting\": {\n    \"voice_id\": \"YOUR_MINIMAX_VOICE_ID\",\n    \"text_normalization\": true\n  },\n  \"audio_setting\": {\n    \"channel\": 2,\n    \"sample_rate\": 44100,\n    \"bitrate\": 256000,\n    \"format\": \"mp3\"\n  },\n  \"output_format\": \"hex\"\n}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        49472,
+        16512
+      ],
+      "id": "e5ea885a-922b-40be-83a5-ade19db0d4ef",
+      "name": "Minimax TTS Request",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_HTTP_HEADER_AUTH_CREDENTIAL_ID",
+          "name": "Header Auth account"
+        },
+        "httpBearerAuth": {
+          "id": "YOUR_MINIMAX_CREDENTIAL_ID",
+          "name": "Minimax API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Convert hex audio response to binary MP3\n// MEMORY OPTIMIZATION: Use Buffer.from with 'hex' encoding directly\nconst response = $input.first().json;\nconst chapterData = $('Loop Over Chapters').first().json;\n\nconsole.log('=== CONVERT HEX TO AUDIO ===');\nconsole.log('Chapter:', chapterData.chapterTitle);\n\n// Extract hex audio from response\nlet hexAudio = '';\nif (response.data && response.data.audio) {\n  hexAudio = response.data.audio;\n} else if (response.audio) {\n  hexAudio = response.audio;\n} else {\n  console.log('ERROR: No audio data in response');\n  throw new Error('No audio data in Minimax response');\n}\n\nconsole.log('Hex audio length:', hexAudio.length);\n\n// Convert hex string to binary directly (much more memory efficient)\nconst hexClean = hexAudio.replace(/\\s/g, '');\nconst binaryData = Buffer.from(hexClean, 'hex');\n\nconsole.log('Binary size:', binaryData.length, 'bytes');\n\n// Return with binary data for upload\n// Only pass essential chapter fields, not the full chapterData\nreturn [{\n  json: {\n    chapterIndex: chapterData.chapterIndex,\n    chapterId: chapterData.chapterId,\n    chapterTitle: chapterData.chapterTitle,\n    storyId: chapterData.storyId,\n    storySlug: chapterData.storySlug,\n    storyRef: chapterData.storyRef,\n    categoryIds: chapterData.categoryIds,\n    categoryName: chapterData.categoryName,\n    slackChannelId: chapterData.slackChannelId,\n    slackUserId: chapterData.slackUserId,\n    responseUrl: chapterData.responseUrl,\n    audioSize: binaryData.length\n  },\n  binary: {\n    data: {\n      data: binaryData.toString('base64'),\n      mimeType: 'audio/mpeg',\n      fileName: `${chapterData.chapterId}.mp3`\n    }\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        49648,
+        16512
+      ],
+      "id": "0c201856-bdec-4210-871b-ca99e3888a38",
+      "name": "Convert Hex to Audio"
+    },
+    {
+      "parameters": {
+        "jsCode": "// MEMORY OPTIMIZATION NOTE:\n// We must use $('Convert Hex to Audio') reference here because the Transcribe Audio\n// node (ElevenLabs STT) outputs only JSON transcription, not the audio binary.\n// This forces n8n to retain Convert Hex to Audio's output in cache.\n// \n// Future optimization: Add a custom node between Convert Hex to Audio and Transcribe Audio\n// that passes through both the binary AND metadata, so this node can use $input.first().binary\n\nconst transcription = $input.first().json;\nconst audioBinary = $('Convert Hex to Audio').first().binary;\nconst loopData = $('Loop Over Chapters').first().json;\n\nconsole.log('=== PREPARE AUDIO UPLOAD ===');\nconsole.log('Chapter:', loopData.chapterIndex, loopData.chapterId);\nconsole.log('Audio binary keys:', Object.keys(audioBinary || {}));\n\n// Only pass essential fields forward (minimize memory footprint)\nreturn [{\n  json: {\n    text: transcription.text,\n    words: transcription.words,\n    chapterIndex: loopData.chapterIndex,\n    chapterId: loopData.chapterId,\n    storySlug: loopData.storySlug\n  },\n  binary: audioBinary\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        50112,
+        16512
+      ],
+      "id": "1919d021-fdba-40fd-bd4b-3943131a9b41",
+      "name": "Prepare Audio Upload"
+    },
+    {
+      "parameters": {
+        "operation": "upload",
+        "bucketName": "YOUR_R2_BUCKET_NAME",
+        "fileName": "=stories/{{ $('Loop Over Chapters').first().json.storySlug }}/chapters/{{ $('Loop Over Chapters').first().json.chapterIndex + 1 }}-{{ $('Loop Over Chapters').first().json.chapterId }}.mp3",
+        "additionalFields": {
+          "acl": "publicRead"
+        }
+      },
+      "type": "n8n-nodes-base.s3",
+      "typeVersion": 1,
+      "position": [
+        50288,
+        16512
+      ],
+      "id": "747bf943-4ca1-4569-8130-d8d37f0ebd2c",
+      "name": "Upload Audio to R2",
+      "credentials": {
+        "s3": {
+          "id": "YOUR_S3_CREDENTIAL_ID",
+          "name": "S3 account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "speech",
+        "operation": "speechToText",
+        "additionalOptions": {},
+        "requestOptions": {}
+      },
+      "type": "@elevenlabs/n8n-nodes-elevenlabs.elevenLabs",
+      "typeVersion": 1,
+      "position": [
+        49888,
+        16512
+      ],
+      "id": "d41be19e-feba-444f-8556-d80b36723d3b",
+      "name": "Transcribe Audio",
+      "credentials": {
+        "elevenLabsApi": {
+          "id": "YOUR_ELEVENLABS_CREDENTIAL_ID",
+          "name": "ElevenLabs account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-4.1-mini"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "=You are a subtitle segmentation assistant. Split the following transcribed text into logical sentences for subtitles.\n\nIMPORTANT RULES:\n1. Handle abbreviations correctly - do NOT split on periods in abbreviations like Dr., Mr., Mrs., Ms., St., Mt., Ave., Blvd., Jr., Sr., Inc., Ltd., etc.\n2. Handle numbers with periods correctly (e.g., \"3.5 million\", \"v1.0\")\n3. Handle time formats correctly (e.g., \"3 p.m.\", \"10 a.m.\")\n4. Split ONLY on actual sentence-ending punctuation (. ! ?) that ends a complete thought\n5. Keep sentences at a reasonable length for subtitles (aim for under 80 characters when possible, but don't break mid-sentence)\n\nText to segment:\n{{ $('Transcribe Audio').first().json.text }}\n\nReturn ONLY a valid JSON array of sentence strings, no additional text or explanation:\n[\"First sentence.\", \"Second sentence!\", \"Third sentence?\"]"
+            }
+          ]
+        },
+        "options": {
+          "maxTokens": 4000,
+          "temperature": 0.1
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        50448,
+        16512
+      ],
+      "id": "f74f07e9-569e-436e-9036-92e374c2c470",
+      "name": "Segment Sentences",
+      "credentials": {
+        "openAiApi": {
+          "id": "YOUR_OPENAI_CREDENTIAL_ID",
+          "name": "OpenAI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get OpenAI sentence segmentation and transcription word timing\nconst openAiResponse = $input.first().json;\nconst transcription = $('Transcribe Audio').first().json;\nconst chapterData = $('Loop Over Chapters').first().json;\nconst words = transcription.words || [];\n\n// Parse OpenAI response to get sentences array\nlet sentenceTexts = [];\ntry {\n  const content = openAiResponse.message?.content || openAiResponse.text || '';\n  const jsonMatch = content.match(/\\[[\\s\\S]*\\]/);\n  if (jsonMatch) {\n    sentenceTexts = JSON.parse(jsonMatch[0]);\n  }\n} catch (e) {\n  // Fallback: treat entire text as one sentence\n  sentenceTexts = [transcription.text];\n}\n\n// ============================================\n// HELPER FUNCTIONS\n// ============================================\n\n// Format timestamp for SRT: HH:MM:SS,mmm\nfunction formatSrtTimestamp(seconds) {\n  const hours = Math.floor(seconds / 3600);\n  const minutes = Math.floor((seconds % 3600) / 60);\n  const secs = Math.floor(seconds % 60);\n  const millis = Math.round((seconds % 1) * 1000);\n  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')},${String(millis).padStart(3, '0')}`;\n}\n\n// Format timestamp for LRC: [MM:SS.cc]\nfunction formatLrcTimestamp(seconds) {\n  const minutes = Math.floor(seconds / 60);\n  const secs = (seconds % 60).toFixed(2);\n  return `[${String(minutes).padStart(2, '0')}:${secs.padStart(5, '0')}]`;\n}\n\n// Normalize text for comparison (lowercase, remove extra spaces)\nfunction normalizeText(text) {\n  return text.toLowerCase().replace(/\\s+/g, ' ').trim();\n}\n\n// ============================================\n// MATCH SENTENCES TO WORD TIMING\n// ============================================\n\n// Extract only actual words (not spacing) with their indices\nconst wordTokens = words\n  .map((w, idx) => ({ ...w, originalIndex: idx }))\n  .filter(w => w.type === 'word');\n\nconst sentences = [];\nlet wordIndex = 0;\n\nfor (const sentenceText of sentenceTexts) {\n  if (!sentenceText.trim()) continue;\n  \n  const normalizedSentence = normalizeText(sentenceText);\n  let matchedText = '';\n  let startTime = null;\n  let endTime = null;\n  let startWordIdx = wordIndex;\n  \n  // Find words that make up this sentence\n  while (wordIndex < wordTokens.length) {\n    const word = wordTokens[wordIndex];\n    const wordText = word.text.trim();\n    \n    if (startTime === null) {\n      startTime = word.start;\n    }\n    \n    matchedText += (matchedText ? ' ' : '') + wordText;\n    endTime = word.end;\n    wordIndex++;\n    \n    // Check if we've matched the sentence\n    const normalizedMatched = normalizeText(matchedText);\n    if (normalizedSentence === normalizedMatched || \n        normalizedSentence.startsWith(normalizedMatched) === false ||\n        wordIndex >= wordTokens.length) {\n      // Check if this is a complete match or close enough\n      if (normalizedMatched.length >= normalizedSentence.length * 0.8) {\n        break;\n      }\n    }\n  }\n  \n  if (startTime !== null && endTime !== null) {\n    sentences.push({\n      text: sentenceText.trim(),\n      start_time: startTime,\n      end_time: endTime\n    });\n  }\n}\n\n// Fallback: if no sentences matched, use entire transcription\nif (sentences.length === 0 && wordTokens.length > 0) {\n  sentences.push({\n    text: transcription.text,\n    start_time: wordTokens[0].start,\n    end_time: wordTokens[wordTokens.length - 1].end\n  });\n}\n\n// ============================================\n// GENERATE SUBTITLES\n// ============================================\n\n// Generate SRT\nlet srtContent = '';\nsentences.forEach((sentence, idx) => {\n  const startTime = formatSrtTimestamp(sentence.start_time);\n  const endTime = formatSrtTimestamp(sentence.end_time);\n  srtContent += `${idx + 1}\\n${startTime} --> ${endTime}\\n${sentence.text}\\n\\n`;\n});\n\n// Generate LRC\nlet lrcContent = `[ti:${chapterData.chapterTitle}]\\n[ar:Chunks]\\n`;\nsentences.forEach(sentence => {\n  lrcContent += `${formatLrcTimestamp(sentence.start_time)}${sentence.text}\\n`;\n});\n\n// Convert strings to binary data for S3 upload\nconst srtBinary = Buffer.from(srtContent, 'utf-8');\nconst lrcBinary = Buffer.from(lrcContent, 'utf-8');\n\n// Logging for debugging\nconsole.log('=== GENERATE SUBTITLES ===');\nconsole.log('Chapter Index:', chapterData.chapterIndex);\nconsole.log('Sentence count:', sentences.length);\nconsole.log('SRT content length:', srtContent.length);\nconsole.log('LRC content length:', lrcContent.length);\nconsole.log('SRT binary base64 length:', srtBinary.toString('base64').length);\nconsole.log('LRC binary base64 length:', lrcBinary.toString('base64').length);\n\n// Return all data with binary for upload\nreturn [{\n  json: {\n    ...chapterData,\n    srtContent: srtContent,\n    lrcContent: lrcContent,\n    transcriptionText: transcription.text,\n    sentenceCount: sentences.length\n  },\n  binary: {\n    srt: {\n      data: srtBinary.toString('base64'),\n      mimeType: 'text/plain',\n      fileName: `${chapterData.chapterIndex + 1}-${chapterData.chapterId}.srt`\n    },\n    lrc: {\n      data: lrcBinary.toString('base64'),\n      mimeType: 'text/plain',\n      fileName: `${chapterData.chapterIndex + 1}-${chapterData.chapterId}.lrc`\n    }\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        50736,
+        16512
+      ],
+      "id": "aa1689b3-90c1-4f6b-b95e-65257635bd8f",
+      "name": "Generate Subtitles"
+    },
+    {
+      "parameters": {
+        "operation": "upload",
+        "bucketName": "YOUR_R2_BUCKET_NAME",
+        "fileName": "=stories/{{ $json.storySlug }}/chapters/{{ $json.chapterIndex + 1 }}-{{ $json.chapterId }}.srt",
+        "binaryPropertyName": "srt",
+        "additionalFields": {
+          "acl": "publicRead"
+        }
+      },
+      "type": "n8n-nodes-base.s3",
+      "typeVersion": 1,
+      "position": [
+        50896,
+        16512
+      ],
+      "id": "f7debd01-ef5b-4324-ba63-5494c3a23826",
+      "name": "Upload SRT to R2",
+      "credentials": {
+        "s3": {
+          "id": "YOUR_S3_CREDENTIAL_ID",
+          "name": "S3 account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// MEMORY OPTIMIZATION NOTE:\n// We must use $('Generate Subtitles') reference here because the Upload SRT to R2\n// node (S3) outputs only the upload response, not the LRC binary.\n// This forces n8n to retain Generate Subtitles' output in cache.\n//\n// Future optimization: Use a workflow pattern where Generate Subtitles outputs to\n// two parallel branches (SRT upload and LRC upload) instead of sequential.\n\nconst subtitlesData = $('Generate Subtitles').first().json;\nconst subtitlesBinary = $('Generate Subtitles').first().binary;\nconst loopData = $('Loop Over Chapters').first().json;\n\nconsole.log('=== PREPARE LRC UPLOAD ===');\nconsole.log('Chapter:', loopData.chapterIndex, loopData.chapterId);\nconsole.log('LRC binary found:', !!subtitlesBinary?.lrc);\n\n// Only pass essential fields forward (minimize memory footprint)\nreturn [{\n  json: {\n    chapterIndex: loopData.chapterIndex,\n    chapterId: loopData.chapterId,\n    storySlug: loopData.storySlug\n  },\n  binary: {\n    lrc: subtitlesBinary?.lrc || null\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        51056,
+        16512
+      ],
+      "id": "752cbb55-bf32-4fcf-bd8f-9f672c1c84c4",
+      "name": "Prepare LRC Upload"
+    },
+    {
+      "parameters": {
+        "operation": "upload",
+        "bucketName": "YOUR_R2_BUCKET_NAME",
+        "fileName": "=stories/{{ $json.storySlug }}/chapters/{{ $json.chapterIndex + 1 }}-{{ $json.chapterId }}.lrc",
+        "binaryPropertyName": "lrc",
+        "additionalFields": {
+          "acl": "publicRead"
+        }
+      },
+      "type": "n8n-nodes-base.s3",
+      "typeVersion": 1,
+      "position": [
+        51216,
+        16512
+      ],
+      "id": "1357dc8a-e273-4642-8921-e0a9da918b3a",
+      "name": "Upload LRC to R2",
+      "credentials": {
+        "s3": {
+          "id": "YOUR_S3_CREDENTIAL_ID",
+          "name": "S3 account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "getAll",
+        "projectId": "YOUR_FIREBASE_PROJECT_ID",
+        "collection": "stories",
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.googleFirebaseCloudFirestore",
+      "typeVersion": 1.1,
+      "position": [
+        48240,
+        16176
+      ],
+      "id": "1d7eb62c-ad61-46ee-abb3-167dcb09ea12",
+      "name": "Get Stories",
+      "credentials": {
+        "googleApi": {
+          "id": "YOUR_GOOGLE_SERVICE_ACCOUNT_CREDENTIAL_ID",
+          "name": "Google Service Account"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        48432,
+        16176
+      ],
+      "id": "ff24b091-1e14-41af-9514-d80ec25bd71c",
+      "name": "Merge"
+    },
+    {
+      "parameters": {},
+      "id": "c74577cc-e708-4c27-854e-1c240c40c818",
+      "name": "On Workflow Error",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        47792,
+        16960
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "YOUR_SLACK_CHANNEL_ID",
+          "mode": "list",
+          "cachedResultName": "chunks-n8n"
+        },
+        "messageType": "block",
+        "blocksUi": "={\"blocks\":[{\"type\":\"header\",\"text\":{\"type\":\"plain_text\",\"text\":\"⚠️ Story Generation Error\",\"emoji\":true}},{\"type\":\"section\",\"text\":{\"type\":\"mrkdwn\",\"text\":\"*Error in workflow execution*\"}},{\"type\":\"section\",\"text\":{\"type\":\"mrkdwn\",\"text\":\"*Failed Node:* `{{ $json.workflow.name }}` → `{{ $json.execution.error.node.name }}`\"}},{\"type\":\"section\",\"text\":{\"type\":\"mrkdwn\",\"text\":\"*Error Message:*\\n```{{ $json.execution.error.message }}```\"}},{\"type\":\"context\",\"elements\":[{\"type\":\"mrkdwn\",\"text\":\"Execution ID: `{{ $json.execution.id }}` | {{ $json.execution.error.timestamp }}\"}]}]}",
+        "text": "Error in Story Generation Workflow",
+        "otherOptions": {}
+      },
+      "id": "823780bc-46a6-4490-b0c2-86c18a0b5cdc",
+      "name": "Send Error Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        48016,
+        16960
+      ],
+      "webhookId": "YOUR_WEBHOOK_UUID",
+      "credentials": {
+        "slackApi": {
+          "id": "YOUR_SLACK_CREDENTIAL_ID",
+          "name": "Slack"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "story-reply",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "47f60b9b-c86f-4f2e-9aad-14437989070c",
+      "name": "Slack Thread Reply",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        47792,
+        16720
+      ],
+      "webhookId": "story-reply-webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Handle Slack Events API - URL verification and message events\nconst body = $input.first().json.body || {};\n\n// Handle URL verification challenge (required for Slack Events API setup)\nif (body.type === 'url_verification') {\n  return [{\n    json: {\n      isChallenge: true,\n      challenge: body.challenge\n    }\n  }];\n}\n\n// Slack retries - check for X-Slack-Retry-Num header or retry_attempt in body\n// If this is a retry, skip to avoid duplicates\nconst headers = $input.first().json.headers || {};\nif (headers['x-slack-retry-num'] || headers['X-Slack-Retry-Num']) {\n  console.log('Skipping Slack retry event');\n  return [{ json: { isChallenge: false, skip: true } }];\n}\n\n// Handle message events\nif (body.type === 'event_callback' && body.event) {\n  const event = body.event;\n  \n  // Skip if this is a bot message, has a subtype (edited, deleted, etc), or is not a thread reply\n  if (!event.thread_ts || event.bot_id || event.subtype || event.app_id) {\n    return [{ json: { isChallenge: false, skip: true } }];\n  }\n  \n  // Only process user messages in threads\n  if (event.type === 'message') {\n    const messageText = (event.text || '').trim();\n    \n    // Skip empty messages\n    if (!messageText) {\n      return [{ json: { isChallenge: false, skip: true } }];\n    }\n    \n    // Parse the custom story request\n    let title = messageText;\n    let description = '';\n    let chapters = 7;\n    \n    // Try to parse structured format: Title: X, Description: Y, Chapters: N\n    const titleMatch = messageText.match(/title:\\s*([^,\\n]+)/i);\n    const descMatch = messageText.match(/description:\\s*([^,\\n]+)/i);\n    const chaptersMatch = messageText.match(/chapters:\\s*(\\d+)/i);\n    \n    if (titleMatch) {\n      title = titleMatch[1].trim();\n      description = descMatch ? descMatch[1].trim() : `A story about ${title}`;\n      chapters = chaptersMatch ? parseInt(chaptersMatch[1]) : 7;\n    } else {\n      description = `An engaging story exploring: ${messageText}`;\n    }\n    \n    return [{\n      json: {\n        isChallenge: false,\n        selectedStory: {\n          id: 'custom-' + Date.now(),\n          title: title,\n          description: description,\n          chapters: chapters,\n          category: 'Uncategorized',\n          categoryIds: []\n        },\n        slackUserId: event.user,\n        slackChannelId: event.channel,\n        responseUrl: null,\n        timestamp: Date.now(),\n        eventId: body.event_id\n      }\n    }];\n  }\n}\n\nreturn [{ json: { isChallenge: false, skip: true } }];"
+      },
+      "id": "8e963d21-4a2e-4719-92b2-10e406ad5053",
+      "name": "Parse Thread Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        48016,
+        16720
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "challenge-check",
+              "leftValue": "={{ $json.isChallenge }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "1e229c3c-285a-442f-84e8-50a7f4e2d8d1",
+      "name": "Is Challenge?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        48240,
+        16720
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ challenge: $json.challenge }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "6122a645-cc9a-44fe-bf09-27d763262152",
+      "name": "Respond Challenge",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        48464,
+        16640
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "has-story-check",
+              "leftValue": "={{ $json.selectedStory }}",
+              "rightValue": "",
+              "operator": {
+                "type": "object",
+                "operation": "exists",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "822faa38-6d41-4f00-93fc-19202e4a6158",
+      "name": "Has Story?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        48464,
+        16800
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "=",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "2f0a16f6-f156-47e5-be1e-8189478eeee7",
+      "name": "Respond OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        48688,
+        16800
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "=",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "34ee6aca-5634-4c54-a0f9-d3a177094e4c",
+      "name": "Respond Skip",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        48688,
+        16880
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $json.slackChannelId }}",
+          "mode": "id"
+        },
+        "text": "=Got it! Generating your custom story: *{{ $json.selectedStory.title }}*\n\nThis may take a minute...",
+        "otherOptions": {}
+      },
+      "id": "33064b05-d5f2-4c18-92a1-c060c3472079",
+      "name": "Acknowledge Custom Story",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        48688,
+        16720
+      ],
+      "webhookId": "YOUR_WEBHOOK_UUID",
+      "credentials": {
+        "slackApi": {
+          "id": "YOUR_SLACK_CREDENTIAL_ID",
+          "name": "Slack"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "generate-story",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "40933ba6-2614-4681-920e-ae81bebdd72a",
+      "name": "Generate Story Command",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        47792,
+        17168
+      ],
+      "webhookId": "generate-story-direct-webhook"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ response_type: 'ephemeral', text: 'Generating your story... This may take a few minutes!' }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "fbcdc73c-43cb-4c64-910b-78c975e826b2",
+      "name": "Acknowledge Story Command",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        48016,
+        17088
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse /generate-story command text\n// Expected formats:\n// 1. \"Title | Description\" (pipe separator)\n// 2. \"Title: My Title, Description: My Description, Chapters: 7\" (labeled format)\n// 3. Just a title/concept if no separator found\n\nconst body = $input.first().json.body || {};\nconst commandText = (body.text || '').trim();\nconst userId = body.user_id || '';\nconst channelId = body.channel_id || '';\n\nif (!commandText) {\n  throw new Error('Please provide a story title and description. Usage: /generate-story Title | Description');\n}\n\nlet title = '';\nlet description = '';\nlet chapters = 7;\n\n// Try pipe separator format first: \"Title | Description\"\nif (commandText.includes('|')) {\n  const parts = commandText.split('|').map(p => p.trim());\n  title = parts[0] || '';\n  description = parts[1] || `An engaging story about ${title}`;\n  if (parts[2]) {\n    const chapNum = parseInt(parts[2]);\n    if (!isNaN(chapNum) && chapNum >= 3 && chapNum <= 15) {\n      chapters = chapNum;\n    }\n  }\n}\n// Try labeled format: \"Title: X, Description: Y\"\nelse if (commandText.toLowerCase().includes('title:')) {\n  const titleMatch = commandText.match(/title:\\s*([^,]+)/i);\n  const descMatch = commandText.match(/description:\\s*([^,]+)/i);\n  const chaptersMatch = commandText.match(/chapters:\\s*(\\d+)/i);\n  \n  title = titleMatch ? titleMatch[1].trim() : commandText;\n  description = descMatch ? descMatch[1].trim() : `An engaging story about ${title}`;\n  chapters = chaptersMatch ? parseInt(chaptersMatch[1]) : 7;\n}\n// Simple format - entire text is the title/concept\nelse {\n  title = commandText;\n  description = `An engaging story exploring: ${commandText}`;\n}\n\n// Validate\nif (!title) {\n  throw new Error('Could not parse story title. Usage: /generate-story Title | Description');\n}\n\nreturn [{\n  json: {\n    selectedStory: {\n      id: 'direct-' + Date.now(),\n      title: title,\n      description: description,\n      chapters: chapters,\n      category: 'Uncategorized',\n      categoryIds: []\n    },\n    slackUserId: userId,\n    slackChannelId: channelId,\n    responseUrl: body.response_url || null,\n    timestamp: Date.now()\n  }\n}];"
+      },
+      "id": "e9f7cd1b-31d0-418c-8ba7-139d12dee719",
+      "name": "Parse Story Command",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        48016,
+        17248
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Generate Suggestions Command": {
+      "main": [
+        [
+          {
+            "node": "Respond to Slack",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Continue Flow",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Story Command": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge Story Command",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Parse Story Command",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Story Command": {
+      "main": [
+        [
+          {
+            "node": "Generate Full Story",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Existing Stories": {
+      "main": [
+        [
+          {
+            "node": "Generate Suggestions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Suggestions": {
+      "main": [
+        [
+          {
+            "node": "Format Slack Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Slack Message": {
+      "main": [
+        [
+          {
+            "node": "Post Suggestions to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Button Click": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge Selection",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Parse Selection",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Selection": {
+      "main": [
+        [
+          {
+            "node": "Generate Full Story",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Full Story": {
+      "main": [
+        [
+          {
+            "node": "Add UUIDs & Format",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Continue Flow": {
+      "main": [
+        [
+          {
+            "node": "Get Stories",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Get Categories",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Categories": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add UUIDs & Format": {
+      "main": [
+        [
+          {
+            "node": "Split Chapters",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Chapters": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Chapters",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Chapters": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Results",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Minimax TTS Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Minimax TTS Request": {
+      "main": [
+        [
+          {
+            "node": "Convert Hex to Audio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert Hex to Audio": {
+      "main": [
+        [
+          {
+            "node": "Transcribe Audio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transcribe Audio": {
+      "main": [
+        [
+          {
+            "node": "Prepare Audio Upload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Audio Upload": {
+      "main": [
+        [
+          {
+            "node": "Upload Audio to R2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload Audio to R2": {
+      "main": [
+        [
+          {
+            "node": "Segment Sentences",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Segment Sentences": {
+      "main": [
+        [
+          {
+            "node": "Generate Subtitles",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Subtitles": {
+      "main": [
+        [
+          {
+            "node": "Upload SRT to R2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload SRT to R2": {
+      "main": [
+        [
+          {
+            "node": "Prepare LRC Upload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare LRC Upload": {
+      "main": [
+        [
+          {
+            "node": "Upload LRC to R2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload LRC to R2": {
+      "main": [
+        [
+          {
+            "node": "Store CDN URLs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store CDN URLs": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Chapters",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Results": {
+      "main": [
+        [
+          {
+            "node": "Save to Firestore",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to Firestore": {
+      "main": [
+        [
+          {
+            "node": "Notify Completion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Stories": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge": {
+      "main": [
+        [
+          {
+            "node": "Format Existing Stories",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "On Workflow Error": {
+      "main": [
+        [
+          {
+            "node": "Send Error Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Thread Reply": {
+      "main": [
+        [
+          {
+            "node": "Parse Thread Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Thread Reply": {
+      "main": [
+        [
+          {
+            "node": "Is Challenge?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Challenge?": {
+      "main": [
+        [
+          {
+            "node": "Respond Challenge",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Has Story?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Story?": {
+      "main": [
+        [
+          {
+            "node": "Respond OK",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Acknowledge Custom Story",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Generate Full Story",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Skip",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": false
+  },
+  "versionId": "be28c85d-d54e-4456-aecf-5466f45cce2b",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "YOUR_N8N_INSTANCE_ID"
+  },
+  "id": "8uzDy0ulN25ZzqJf",
+  "tags": [
+    {
+      "updatedAt": "2026-01-19T08:35:48.368Z",
+      "createdAt": "2026-01-19T08:35:48.368Z",
+      "id": "Nh16eMeF8PA1AWCJ",
+      "name": "chunks"
+    },
+    {
+      "updatedAt": "2026-01-19T08:35:48.372Z",
+      "createdAt": "2026-01-19T08:35:48.372Z",
+      "id": "T8a4zDsxsPnJS53B",
+      "name": "story-generation"
+    },
+    {
+      "updatedAt": "2025-12-17T11:56:06.179Z",
+      "createdAt": "2025-12-17T11:56:06.179Z",
+      "id": "fs3Aw5ebkWNuhVmj",
+      "name": "production"
+    }
+  ]
+}
